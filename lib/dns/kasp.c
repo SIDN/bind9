@@ -458,6 +458,9 @@ dns_kasp_key_size(dns_kasp_key_t *key) {
 	case DST_ALG_ED448:
 		size = 456;
 		break;
+	case DNS_KEYALG_FALCON:
+		size = DNS_KEY_FALCONSIZE;
+		break;
 	default:
 		/* unsupported */
 		break;

@@ -106,6 +106,9 @@ static struct parse_map map[] = { { TAG_RSA_MODULUS, "Modulus:" },
 				  { TAG_EDDSA_ENGINE, "Engine:" },
 				  { TAG_EDDSA_LABEL, "Label:" },
 
+				  { TAG_FALCON_PUBLICKEY, "PublicKey:" },
+				  { TAG_FALCON_SECRETKEY, "SecretKey:" },
+
 				  { TAG_HMACMD5_KEY, "Key:" },
 				  { TAG_HMACMD5_BITS, "Bits:" },
 
@@ -174,6 +177,15 @@ find_timedata(const char *s) {
 static int
 find_numericdata(const char *s) {
 	return find_metadata(s, numerictags, DST_MAX_NUMERIC);
+}
+
+static isc_result_t
+check_external(const dst_private_t *priv) {
+	if (priv->nelements == 0) {
+		return ISC_R_SUCCESS;
+	}
+
+	return DST_R_INVALIDPRIVATEKEY;
 }
 
 static int
@@ -291,6 +303,39 @@ check_eddsa(const dst_private_t *priv, bool external) {
 }
 
 static isc_result_t
+check_falcon(const dst_private_t *priv, bool external) {
+	bool have[FALCON_NTAGS] = { 0 };
+	unsigned int mask;
+
+	if (external) {
+		return check_external(priv);
+	}
+
+	for (size_t j = 0; j < priv->nelements; j++) {
+		size_t i;
+		for (i = 0; i < FALCON_NTAGS; i++) {
+			if (priv->elements[j].tag == TAG(DST_ALG_FALCON, i)) {
+				break;
+			}
+		}
+		if (i == FALCON_NTAGS) {
+			return DST_R_INVALIDPRIVATEKEY;
+		}
+		have[i] = true;
+	}
+
+	mask = (1ULL << TAG_SHIFT) - 1;
+
+	if (have[TAG_FALCON_PUBLICKEY & mask] &&
+	    have[TAG_FALCON_SECRETKEY & mask])
+	{
+		return ISC_R_SUCCESS;
+	}
+
+	return DST_R_INVALIDPRIVATEKEY;
+}
+
+static isc_result_t
 check_hmac_md5(const dst_private_t *priv, bool old) {
 	int i, j;
 
@@ -360,6 +405,8 @@ check_data(const dst_private_t *priv, const unsigned int alg, bool old,
 	case DST_ALG_ED25519:
 	case DST_ALG_ED448:
 		return check_eddsa(priv, external);
+	case DST_ALG_FALCON:
+		return check_falcon(priv, external);
 	case DST_ALG_HMACMD5:
 		return check_hmac_md5(priv, old);
 	case DST_ALG_HMACSHA1:
@@ -674,6 +721,9 @@ dst__privstruct_writefile(const dst_key_t *key, const dst_private_t *priv,
 		break;
 	case DST_ALG_ED448:
 		fprintf(fp, "(ED448)\n");
+		break;
+	case DST_ALG_FALCON:
+		fprintf(fp, "(FALCON)\n");
 		break;
 	case DST_ALG_HMACMD5:
 		fprintf(fp, "(HMAC_MD5)\n");
