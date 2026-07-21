@@ -197,6 +197,10 @@ void
 dst__opensslecdsa_init(struct dst_func **funcp);
 void
 dst__openssleddsa_init(struct dst_func **funcp, unsigned char algorithm);
+#if HAVE_OPENSSL_MLDSA
+void
+dst__opensslmldsa_init(struct dst_func **funcp, unsigned char algorithm);
+#endif /* HAVE_OPENSSL_MLDSA */
 #if HAVE_GSSAPI
 void
 dst__gssapi_init(struct dst_func **funcp);

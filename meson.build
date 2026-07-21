@@ -688,6 +688,15 @@ if cc.has_header_symbol('openssl/evp.h', 'NID_ED448', dependencies: openssl_dep)
     config.set('HAVE_OPENSSL_ED448', 1)
 endif
 
+# ML-DSA (FIPS 204) requires OpenSSL 3.5 or newer
+if cc.has_header_symbol(
+    'openssl/evp.h',
+    'EVP_PKEY_ML_DSA_44',
+    dependencies: openssl_dep,
+)
+    config.set('HAVE_OPENSSL_MLDSA', 1)
+endif
+
 foreach fn, header : {
     'ERR_get_error_all': '#include <openssl/err.h>',
     'BIO_read_ex': '#include <openssl/bio.h>',

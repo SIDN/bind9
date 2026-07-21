@@ -124,7 +124,7 @@ check_sig(const char *datapath, const char *sigpath, const char *keyname,
 	size_t rval, len;
 	FILE *fp;
 	dst_key_t *key = NULL;
-	unsigned char sig[512];
+	unsigned char sig[4096];
 	unsigned char *p;
 	unsigned char *data;
 	off_t size;
@@ -264,6 +264,13 @@ ISC_RUN_TEST_IMPL(sig_test) {
 		  TESTS_DIR "/testdata/dst/test2.data",
 		  TESTS_DIR "/testdata/dst/test1.ecdsa256sig", "test.", 49130,
 		  DST_ALG_ECDSA256, false },
+		{ TESTS_DIR "/testdata/dst/test1.data",
+		  TESTS_DIR "/testdata/dst/test1.mldsa44sig", "test.", 51271,
+		  DST_ALG_MLDSA44, true },
+		{ /* wrong data */
+		  TESTS_DIR "/testdata/dst/test2.data",
+		  TESTS_DIR "/testdata/dst/test1.mldsa44sig", "test.", 51271,
+		  DST_ALG_MLDSA44, false },
 	};
 	unsigned int i;
 
@@ -409,6 +416,22 @@ ISC_RUN_TEST_IMPL(cmp_test) {
 
 		/* EdDSA Public Key: different key */
 		{ "example.", 63663, "example2.", 37529, DST_ALG_ED25519,
+		  DST_TYPE_PUBLIC, false },
+
+		/* ML-DSA Keypair: self */
+		{ "example.", 27810, "example.", 27810, DST_ALG_MLDSA44,
+		  DST_TYPE_PUBLIC | DST_TYPE_PRIVATE, true },
+
+		/* ML-DSA Keypair: different key */
+		{ "example.", 27810, "example2.", 51486, DST_ALG_MLDSA44,
+		  DST_TYPE_PUBLIC | DST_TYPE_PRIVATE, false },
+
+		/* ML-DSA Public Key: self */
+		{ "example.", 27810, "example.", 27810, DST_ALG_MLDSA44,
+		  DST_TYPE_PUBLIC, true },
+
+		/* ML-DSA Public Key: different key */
+		{ "example.", 27810, "example2.", 51486, DST_ALG_MLDSA44,
 		  DST_TYPE_PUBLIC, false },
 	};
 	unsigned int i;

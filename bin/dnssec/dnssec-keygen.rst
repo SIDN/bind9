@@ -49,7 +49,13 @@ Options
    This option selects the cryptographic algorithm. For DNSSEC keys,
    the value of ``algorithm`` must be one of RSASHA1 (deprecated),
    NSEC3RSASHA1 (deprecated), RSASHA256, RSASHA512, ECDSAP256SHA256,
-   ECDSAP384SHA384, ED25519, or ED448.
+   ECDSAP384SHA384, ED25519, ED448, or MLDSA44.
+
+   MLDSA44 (ML-DSA-44, as specified in FIPS 204) is a post-quantum
+   signature algorithm; it requires OpenSSL 3.5 or newer. Because
+   ML-DSA-44 keys and signatures are much larger than those of the
+   other algorithms, its use has a significant impact on DNS response
+   sizes.
 
    These values are case-insensitive. In some cases, abbreviations
    are supported, such as ECDSA256 for ECDSAP256SHA256 and ECDSA384
