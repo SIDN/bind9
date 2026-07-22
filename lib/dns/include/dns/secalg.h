@@ -15,6 +15,8 @@
 
 /*! \file dns/secalg.h */
 
+#include <stdbool.h>
+
 #include <dns/types.h>
 
 isc_result_t
@@ -60,4 +62,15 @@ void
 dns_secalg_format(dns_secalg_t alg, char *cp, unsigned int size);
 /*%<
  * Wrapper for dns_secalg_totext(), writing text into 'cp'
+ */
+
+bool
+dns_secalg_ispqc(dns_secalg_t alg);
+/*%<
+ * Return true if 'alg' is a post-quantum cryptography (PQC) DNSSEC
+ * algorithm (currently only ML-DSA-44).  Used by the resolver to require
+ * that a post-quantum signature be present and valid whenever a zone
+ * publishes a post-quantum key, preventing an on-path attacker from
+ * stripping the post-quantum signatures and forcing a downgrade to a
+ * classical (quantum-vulnerable) algorithm.
  */

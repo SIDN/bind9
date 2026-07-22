@@ -2026,10 +2026,173 @@ cleanup:
 	validate_async_done(val, result);
 }
 
+/*%
+ * Post-quantum downgrade protection for an answer RRset.
+ *
+ * Section 5.11 of RFC 6840 lets a validator accept a multi-algorithm zone
+ * as secure on any single valid algorithm.  An on-path (e.g. quantum)
+ * attacker who can forge a classical algorithm can then strip the
+ * post-quantum RRSIGs and the surviving classical path still validates.
+ * draft-westerbaan-dnssec-downgrade closes this: for every algorithm the
+ * validator supports that appears in the authenticated apex DNSKEY RRset a
+ * valid RRSIG made with a key of that algorithm must cover the RRset.
+ *
+ * BIND scopes this enforcement to post-quantum algorithms so that existing
+ * classical multi-algorithm zones (which are not guaranteed to be fully
+ * signed) keep validating, while a zone that publishes a post-quantum key
+ * cannot be silently downgraded to a classical algorithm.
+ *
+ * Returns true if a downgrade is detected: 'val->keyset' publishes a
+ * supported post-quantum zone key but no valid RRSIG of that algorithm
+ * covers the answer RRset 'val->rdataset'.
+ */
+static bool
+answer_pqc_downgrade(dns_validator_t *val) {
+	dns_rdataset_t keyset = DNS_RDATASET_INIT;
+	uint8_t algstate[256] = { 0 }; /* 0 = n/a, 1 = required, 2 = ok */
+	bool downgrade = false;
+
+	if (val->keyset == NULL || val->sigrdataset == NULL) {
+		return false;
+	}
+
+	/*
+	 * Collect the supported post-quantum algorithms committed to in the
+	 * authenticated DNSKEY RRset.
+	 */
+	dns_rdataset_clone(val->keyset, &keyset);
+	DNS_RDATASET_FOREACH(&keyset) {
+		dns_rdata_t rdata = DNS_RDATA_INIT;
+		dns_rdata_dnskey_t key;
+
+		dns_rdataset_current(&keyset, &rdata);
+		if (dns_rdata_tostruct(&rdata, &key, NULL) != ISC_R_SUCCESS) {
+			continue;
+		}
+		if ((key.flags & DNS_KEYFLAG_REVOKE) != 0 ||
+		    !dns_dnssec_iszonekey(&key) ||
+		    !dns_secalg_ispqc(key.algorithm))
+		{
+			continue;
+		}
+		if (dns_resolver_algorithm_supported(val->view->resolver,
+						     val->name, key.algorithm,
+						     key.data, key.datalen))
+		{
+			algstate[key.algorithm] = 1;
+		}
+	}
+	dns_rdataset_disassociate(&keyset);
+
+	/*
+	 * For each required algorithm, look for a matching key that produced a
+	 * valid RRSIG over the answer RRset.
+	 */
+	dns_rdataset_clone(val->keyset, &keyset);
+	DNS_RDATASET_FOREACH(&keyset) {
+		dns_rdata_t keyrdata = DNS_RDATA_INIT;
+		dns_rdata_dnskey_t key;
+		dst_key_t *dstkey = NULL;
+		dns_rdataset_t sigs = DNS_RDATASET_INIT;
+		isc_region_t r;
+		uint16_t keyid;
+
+		dns_rdataset_current(&keyset, &keyrdata);
+		if (dns_rdata_tostruct(&keyrdata, &key, NULL) != ISC_R_SUCCESS)
+		{
+			continue;
+		}
+		if (algstate[key.algorithm] != 1) {
+			/* Not required, or already satisfied. */
+			continue;
+		}
+
+		dns_rdata_toregion(&keyrdata, &r);
+		keyid = dst_region_computeid(&r);
+
+		if (dns_dnssec_keyfromrdata(val->name, &keyrdata,
+					    val->view->mctx,
+					    &dstkey) != ISC_R_SUCCESS)
+		{
+			continue;
+		}
+
+		dns_rdataset_clone(val->sigrdataset, &sigs);
+		DNS_RDATASET_FOREACH(&sigs) {
+			dns_rdata_t sigrdata = DNS_RDATA_INIT;
+			dns_rdata_rrsig_t sig;
+			isc_result_t result;
+
+			dns_rdataset_current(&sigs, &sigrdata);
+			if (dns_rdata_tostruct(&sigrdata, &sig, NULL) !=
+			    ISC_R_SUCCESS)
+			{
+				continue;
+			}
+			if (sig.keyid != keyid ||
+			    sig.algorithm != key.algorithm)
+			{
+				continue;
+			}
+			result = verify(val, dstkey, &sigrdata, sig.keyid);
+			/*
+			 * ISC_R_QUOTA fails open: a resource limit must not
+			 * turn an otherwise-secure answer Bogus.
+			 */
+			if (result == ISC_R_SUCCESS || result == ISC_R_QUOTA) {
+				algstate[key.algorithm] = 2;
+				break;
+			}
+		}
+		dns_rdataset_disassociate(&sigs);
+		dst_key_free(&dstkey);
+	}
+	dns_rdataset_disassociate(&keyset);
+
+	/* Any algorithm still only "required" was stripped. */
+	for (size_t i = 0; i < sizeof(algstate); i++) {
+		if (algstate[i] == 1) {
+			downgrade = true;
+			break;
+		}
+	}
+
+	return downgrade;
+}
+
 static void
 validate_answer_finish(void *arg) {
 	dns_validator_t *val = arg;
 	isc_result_t result = ISC_R_UNSET;
+
+	/*
+	 * Downgrade protection: if we accepted the RRset on a classical
+	 * algorithm but the zone also committed to a post-quantum algorithm,
+	 * require that a post-quantum RRSIG is present and valid.  See
+	 * answer_pqc_downgrade().  Skip the check when the winning signature
+	 * is itself post-quantum.
+	 */
+	if (val->result == ISC_R_SUCCESS && val->siginfo != NULL &&
+	    !dns_secalg_ispqc(val->siginfo->algorithm) &&
+	    answer_pqc_downgrade(val))
+	{
+		validator_log(val, ISC_LOG_INFO,
+			      "post-quantum RRSIG missing; treating "
+			      "answer as bogus to prevent downgrade");
+		validator_addede(val, DNS_EDE_RRSIGSMISSING,
+				 "post-quantum RRSIG missing");
+		val->result = DNS_R_NOVALIDSIG;
+		if (val->key != NULL) {
+			dst_key_free(&val->key);
+			val->key = NULL;
+		}
+		if (val->keyset != NULL) {
+			dns_rdataset_disassociate(val->keyset);
+			val->keyset = NULL;
+		}
+		validate_async_done(val, val->result);
+		return;
+	}
 
 	if (val->result == ISC_R_SUCCESS) {
 		dns_rdataset_trimttl(val->rdataset, val->sigrdataset,
@@ -2290,6 +2453,106 @@ get_dsset(dns_validator_t *val, dns_name_t *tname, isc_result_t *resp) {
 	return DNS_R_CONTINUE;
 }
 
+/*%
+ * Post-quantum downgrade protection for the apex DNSKEY RRset.
+ *
+ * The DS RRset is authenticated by the parent, so an attacker cannot alter
+ * the committed algorithm set.  Per draft-westerbaan-dnssec-downgrade, for
+ * every algorithm the validator supports that appears in the DS RRset there
+ * must be a matching DNSKEY with a valid RRSIG over the DNSKEY RRset.  As on
+ * the answer path, BIND scopes this to post-quantum algorithms.
+ *
+ * Returns true if a downgrade is detected: the DS RRset commits to a
+ * supported post-quantum algorithm but no matching DNSKEY validly signed the
+ * DNSKEY RRset (val->rdataset) with that algorithm.
+ */
+static bool
+dnskey_pqc_downgrade(dns_validator_t *val) {
+	dns_rdataset_t dsset = DNS_RDATASET_INIT;
+	uint8_t algstate[256] = { 0 }; /* 0 = n/a, 1 = required, 2 = ok */
+	bool downgrade = false;
+
+	if (val->dsset == NULL) {
+		return false;
+	}
+
+	/*
+	 * Which supported post-quantum algorithms does the DS RRset commit to
+	 * (via a usable digest)?
+	 */
+	dns_rdataset_clone(val->dsset, &dsset);
+	DNS_RDATASET_FOREACH(&dsset) {
+		dns_rdata_t dsrdata = DNS_RDATA_INIT;
+		dns_rdata_ds_t ds;
+
+		dns_rdataset_current(&dsset, &dsrdata);
+		if (dns_rdata_tostruct(&dsrdata, &ds, NULL) != ISC_R_SUCCESS) {
+			continue;
+		}
+		if (!dns_secalg_ispqc(ds.algorithm)) {
+			continue;
+		}
+		if (ds.digest_type == DNS_DSDIGEST_SHA1 && !val->digest_sha1) {
+			continue;
+		}
+		if (!dns_resolver_ds_digest_supported(
+			    val->view->resolver, val->name, ds.digest_type))
+		{
+			continue;
+		}
+		if (dns_resolver_algorithm_supported(val->view->resolver,
+						     val->name, ds.algorithm,
+						     NULL, 0))
+		{
+			algstate[ds.algorithm] = 1;
+		}
+	}
+	dns_rdataset_disassociate(&dsset);
+
+	/*
+	 * For each committed algorithm, find a matching DNSKEY that validly
+	 * signed the DNSKEY RRset.
+	 */
+	dns_rdataset_clone(val->dsset, &dsset);
+	DNS_RDATASET_FOREACH(&dsset) {
+		dns_rdata_t dsrdata = DNS_RDATA_INIT;
+		dns_rdata_t keyrdata = DNS_RDATA_INIT;
+		dns_rdata_ds_t ds;
+		isc_result_t result;
+
+		dns_rdataset_current(&dsset, &dsrdata);
+		if (dns_rdata_tostruct(&dsrdata, &ds, NULL) != ISC_R_SUCCESS) {
+			continue;
+		}
+		if (algstate[ds.algorithm] != 1) {
+			continue;
+		}
+		if (dns_dnssec_matchdskey(val->name, &dsrdata, val->rdataset,
+					  &keyrdata) != ISC_R_SUCCESS)
+		{
+			continue;
+		}
+		result = check_signer(val, &keyrdata, ds.key_tag, ds.algorithm);
+		/*
+		 * ISC_R_QUOTA fails open: a resource limit must not turn an
+		 * otherwise-secure DNSKEY RRset Bogus.
+		 */
+		if (result == ISC_R_SUCCESS || result == ISC_R_QUOTA) {
+			algstate[ds.algorithm] = 2;
+		}
+	}
+	dns_rdataset_disassociate(&dsset);
+
+	for (size_t i = 0; i < sizeof(algstate); i++) {
+		if (algstate[i] == 1) {
+			downgrade = true;
+			break;
+		}
+	}
+
+	return downgrade;
+}
+
 static void
 validate_dnskey_dsset_done(dns_validator_t *val, isc_result_t result) {
 	switch (result) {
@@ -2298,6 +2561,16 @@ validate_dnskey_dsset_done(dns_validator_t *val, isc_result_t result) {
 		/* Abort, abort, abort! */
 		break;
 	case ISC_R_SUCCESS:
+		if (dnskey_pqc_downgrade(val)) {
+			validator_log(val, ISC_LOG_INFO,
+				      "post-quantum RRSIG missing; treating "
+				      "DNSKEY RRset as bogus to prevent "
+				      "downgrade");
+			validator_addede(val, DNS_EDE_RRSIGSMISSING,
+					 "post-quantum RRSIG missing (DNSKEY)");
+			result = DNS_R_NOVALIDSIG;
+			break;
+		}
 		marksecure(val, "validate_dnskey (DS)");
 		break;
 	case ISC_R_NOMORE:

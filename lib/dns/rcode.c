@@ -367,6 +367,16 @@ dns_secalg_totext(dns_secalg_t secalg, isc_buffer_t *target) {
 	return dns_mnemonic_totext(secalg, target, secalgs);
 }
 
+bool
+dns_secalg_ispqc(dns_secalg_t alg) {
+	switch (alg) {
+	case DNS_KEYALG_MLDSA44:
+		return true;
+	default:
+		return false;
+	}
+}
+
 void
 dns_secalg_format(dns_secalg_t alg, char *cp, unsigned int size) {
 	isc_buffer_t b;
