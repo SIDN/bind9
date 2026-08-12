@@ -581,7 +581,7 @@ dst_key_fromnamedfile(const char *filename, const char *dirname, int type,
 			   ".private");
 	INSIST(result == ISC_R_SUCCESS);
 
-	isc_lex_create(mctx, DST_KEY_MAXTEXTSIZE, &lex);
+	isc_lex_create(mctx, 1500, &lex);
 	CHECK(isc_lex_openfile(lex, newfilename));
 	isc_mem_put(mctx, newfilename, newfilenamelen);
 
