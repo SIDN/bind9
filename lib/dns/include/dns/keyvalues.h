@@ -83,6 +83,6 @@ enum {
  * verified against the values reported by liboqs at compile time in
  * mayo_link.c (STATIC_ASSERT).
  */
-#define DNS_KEY_MAYOSIZE 4912
+#define DNS_KEY_MAYOSIZE 2928
 #define DNS_SEC_MAYOSIZE 24
-#define DNS_SIG_MAYOSIZE 186
+#define DNS_SIG_MAYOSIZE 239
